@@ -1,0 +1,20 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          cmake -B build -DMB_SDK_BUILD_TESTS=ON
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+          cmake --install build --prefix dist
+          tar -C dist -czf mantisbase-sdk-cpp-${GITHUB_REF_NAME}.tar.gz .
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: mantisbase-sdk-cpp-${{ github.ref_name }}.tar.gz
