@@ -15,4 +15,18 @@ jobs:
         run: |
           cmake -B build -DMB_SDK_BUILD_TESTS=ON
           cmake --build build --config Release
-          ctest --test-dir build --output-on-failure -C Release
+          ctest --test-dir build --output-on-failure -C Release -E integration
+
+  integration:
+    runs-on: ubuntu-latest
+    needs: unit
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and run live tests
+        env:
+          MB_INTEGRATION: "1"
+          MB_TEST_VERSION: v0.4.10
+        run: |
+          cmake -B build -DMB_SDK_BUILD_TESTS=ON
+          cmake --build build --config Release
+          ctest --test-dir build --output-on-failure -C Release -R integration
