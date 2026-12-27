@@ -76,6 +76,26 @@ public:
     nlohmann::json patchCustomFile(const std::string& file, const nlohmann::json& body);
     void deleteCustomFile(const std::string& file);
     nlohmann::json createSchema(const nlohmann::json& body);
+    nlohmann::json listSchemas();
+    nlohmann::json getSchema(const std::string& nameOrId);
+    nlohmann::json updateSchema(const std::string& nameOrId, const nlohmann::json& body);
+    void deleteSchema(const std::string& nameOrId);
+    std::string metrics();
+    nlohmann::json listBackups();
+    nlohmann::json createBackup(const nlohmann::json& body = nlohmann::json::object());
+    nlohmann::json getBackup(const std::string& id);
+    nlohmann::json logs(const std::string& query = "");
+    nlohmann::json checkUpdate();
+    nlohmann::json applyUpdate();
+    nlohmann::json listApiKeys();
+    nlohmann::json createApiKey(const nlohmann::json& body);
+    void deleteApiKey(const std::string& id);
+    nlohmann::json listOAuthProviders();
+    nlohmann::json createOAuthProvider(const nlohmann::json& body);
+    nlohmann::json patchOAuthProvider(const std::string& id, const nlohmann::json& body);
+    void deleteOAuthProvider(const std::string& id);
+    nlohmann::json enableEntityOAuth(const nlohmann::json& body);
+    void disableEntityOAuth(const nlohmann::json& body);
 
     nlohmann::json verify();
     nlohmann::json authMethods(const std::string& entity);

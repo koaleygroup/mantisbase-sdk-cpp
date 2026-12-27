@@ -368,6 +368,77 @@ nlohmann::json Client::createSchema(const nlohmann::json& body) {
     return send("POST", "/schemas", body);
 }
 
+nlohmann::json Client::listSchemas() { return send("GET", "/schemas"); }
+
+nlohmann::json Client::getSchema(const std::string& nameOrId) {
+    return send("GET", "/schemas/" + nameOrId);
+}
+
+nlohmann::json Client::updateSchema(const std::string& nameOrId, const nlohmann::json& body) {
+    return send("PATCH", "/schemas/" + nameOrId, body);
+}
+
+void Client::deleteSchema(const std::string& nameOrId) {
+    send("DELETE", "/schemas/" + nameOrId);
+}
+
+std::string Client::metrics() {
+    auto body = send("GET", "/metrics", nullptr, true);
+    return body.is_string() ? body.get<std::string>() : body.dump();
+}
+
+nlohmann::json Client::listBackups() { return send("GET", "/sys/backups"); }
+
+nlohmann::json Client::createBackup(const nlohmann::json& body) {
+    return send("POST", "/sys/backups", body.is_null() ? nlohmann::json::object() : body);
+}
+
+nlohmann::json Client::getBackup(const std::string& id) {
+    return send("GET", "/sys/backups/" + id);
+}
+
+nlohmann::json Client::logs(const std::string& query) {
+    auto path = std::string("/sys/logs");
+    if (!query.empty()) path += "?" + query;
+    return send("GET", path);
+}
+
+nlohmann::json Client::checkUpdate() { return send("GET", "/sys/update"); }
+
+nlohmann::json Client::applyUpdate() { return send("POST", "/sys/update"); }
+
+nlohmann::json Client::listApiKeys() { return send("GET", "/sys/api-keys"); }
+
+nlohmann::json Client::createApiKey(const nlohmann::json& body) {
+    return send("POST", "/sys/api-keys", body);
+}
+
+void Client::deleteApiKey(const std::string& id) {
+    send("DELETE", "/sys/api-keys/" + id);
+}
+
+nlohmann::json Client::listOAuthProviders() { return send("GET", "/sys/oauth/providers"); }
+
+nlohmann::json Client::createOAuthProvider(const nlohmann::json& body) {
+    return send("POST", "/sys/oauth/providers", body);
+}
+
+nlohmann::json Client::patchOAuthProvider(const std::string& id, const nlohmann::json& body) {
+    return send("PATCH", "/sys/oauth/providers/" + id, body);
+}
+
+void Client::deleteOAuthProvider(const std::string& id) {
+    send("DELETE", "/sys/oauth/providers/" + id);
+}
+
+nlohmann::json Client::enableEntityOAuth(const nlohmann::json& body) {
+    return send("POST", "/sys/oauth/entity-config", body);
+}
+
+void Client::disableEntityOAuth(const nlohmann::json& body) {
+    send("DELETE", "/sys/oauth/entity-config", body);
+}
+
 nlohmann::json Client::verify() { return send("GET", "/auth/verify"); }
 
 nlohmann::json Client::authMethods(const std::string& entity) {

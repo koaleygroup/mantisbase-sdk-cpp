@@ -203,6 +203,66 @@ int main() {
     svr.Delete("/api/v1/files/@scripts/note.bin", [](const httplib::Request&, httplib::Response& res) {
         envelope(res, "{}");
     });
+    svr.Get("/api/v1/schemas", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "[{\"name\":\"posts\"}]");
+    });
+    svr.Get("/api/v1/schemas/posts", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"name\":\"posts\"}");
+    });
+    svr.Patch("/api/v1/schemas/posts", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"name\":\"posts\",\"has_api\":true}");
+    });
+    svr.Delete("/api/v1/schemas/posts", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{}");
+    });
+    svr.Get("/api/v1/metrics", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content("ok 1", "text/plain");
+    });
+    svr.Get("/api/v1/sys/backups", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "[]");
+    });
+    svr.Post("/api/v1/sys/backups", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"id\":\"b1\"}");
+    });
+    svr.Get("/api/v1/sys/backups/b1", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"id\":\"b1\"}");
+    });
+    svr.Get("/api/v1/sys/logs", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "[]");
+    });
+    svr.Get("/api/v1/sys/update", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"available\":false}");
+    });
+    svr.Post("/api/v1/sys/update", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"applied\":true}");
+    });
+    svr.Get("/api/v1/sys/api-keys", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "[]");
+    });
+    svr.Post("/api/v1/sys/api-keys", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"id\":\"k1\"}", 201);
+    });
+    svr.Delete("/api/v1/sys/api-keys/k1", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{}");
+    });
+    svr.Get("/api/v1/sys/oauth/providers", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "[]");
+    });
+    svr.Post("/api/v1/sys/oauth/providers", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"id\":\"p1\"}", 201);
+    });
+    svr.Patch("/api/v1/sys/oauth/providers/p1", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"id\":\"p1\"}");
+    });
+    svr.Delete("/api/v1/sys/oauth/providers/p1", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{}");
+    });
+    svr.Post("/api/v1/sys/oauth/entity-config", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"ok\":true}");
+    });
+    svr.Delete("/api/v1/sys/oauth/entity-config", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{}");
+    });
 
     const int port = 18090;
     std::thread t([&] { svr.listen("127.0.0.1", port); });
@@ -292,6 +352,27 @@ int main() {
         fileMissing = e.status() == 404;
     }
     CHECK(fileMissing);
+
+    CHECK(client.listSchemas().is_array());
+    CHECK(client.getSchema("posts")["name"] == "posts");
+    CHECK(client.updateSchema("posts", {{"has_api", true}})["has_api"] == true);
+    client.deleteSchema("posts");
+    CHECK(client.metrics() == "ok 1");
+    CHECK(client.listBackups().is_array());
+    CHECK(client.createBackup()["id"] == "b1");
+    CHECK(client.getBackup("b1")["id"] == "b1");
+    CHECK(client.logs("limit=10").is_array());
+    CHECK(client.checkUpdate()["available"] == false);
+    CHECK(client.applyUpdate()["applied"] == true);
+    CHECK(client.listApiKeys().is_array());
+    CHECK(client.createApiKey({{"name", "k"}})["id"] == "k1");
+    client.deleteApiKey("k1");
+    CHECK(client.listOAuthProviders().is_array());
+    CHECK(client.createOAuthProvider({{"name", "google"}})["id"] == "p1");
+    CHECK(client.patchOAuthProvider("p1", {{"name", "google"}})["id"] == "p1");
+    client.deleteOAuthProvider("p1");
+    CHECK(client.enableEntityOAuth({{"entity", "users"}})["ok"] == true);
+    client.disableEntityOAuth({{"entity", "users"}});
 
     svr.stop();
     t.join();
