@@ -99,6 +99,12 @@ struct Client::Realtime {
     std::string clientId;
     std::map<std::string, std::vector<Client::SseCallback>> handlers;
     std::shared_ptr<httplib::Client> cli;
+    std::mutex wsMu;
+    std::thread wsThread;
+    std::atomic<bool> wsStop{false};
+    std::atomic<bool> wsRunning{false};
+    std::map<std::string, std::vector<Client::WsCallback>> wsHandlers;
+    std::shared_ptr<httplib::ws::WebSocketClient> ws;
 };
 
 Client::Client(std::string baseUrl) : baseUrl_(std::move(baseUrl)) {
@@ -750,6 +756,132 @@ void Client::closeRealtime() {
     if (cli) cli->stop();
     if (rt_->thread.joinable()) rt_->thread.join();
     rt_->running = false;
+    closeWs();
+}
+
+void Client::subscribeWs(const std::string& topic, WsCallback cb) {
+    if (!rt_) rt_ = std::make_unique<Realtime>();
+    {
+        std::lock_guard<std::mutex> lock(rt_->wsMu);
+        rt_->wsHandlers[topic].push_back(std::move(cb));
+    }
+    ensureWs();
+    syncWsTopics();
+}
+
+void Client::unsubscribeWs(const std::string& topic) {
+    if (!rt_) return;
+    {
+        std::lock_guard<std::mutex> lock(rt_->wsMu);
+        rt_->wsHandlers.erase(topic);
+    }
+    syncWsTopics();
+}
+
+void Client::ensureWs() {
+    if (!rt_) rt_ = std::make_unique<Realtime>();
+    if (rt_->wsRunning) return;
+    auto url = baseUrl_;
+    if (url.rfind("https://", 0) == 0) url.replace(0, 5, "wss");
+    else if (url.rfind("http://", 0) == 0) url.replace(0, 4, "ws");
+    url += "/api/v1/realtime/ws";
+    if (!token_.empty()) url += "?token=" + urlEncode(token_);
+    httplib::Headers headers;
+    if (!token_.empty()) headers.emplace("Authorization", "Bearer " + token_);
+    auto ws = std::make_shared<httplib::ws::WebSocketClient>(url, headers);
+    ws->set_read_timeout(300, 0);
+    if (!ws->connect()) throw ClientError("websocket upgrade failed", 0, url);
+    {
+        std::lock_guard<std::mutex> lock(rt_->wsMu);
+        rt_->ws = ws;
+    }
+    rt_->wsStop = false;
+    rt_->wsRunning = true;
+    rt_->wsThread = std::thread([this] { wsLoop(); });
+}
+
+void Client::wsLoop() {
+    std::shared_ptr<httplib::ws::WebSocketClient> ws;
+    {
+        std::lock_guard<std::mutex> lock(rt_->wsMu);
+        ws = rt_->ws;
+    }
+    while (ws && !rt_->wsStop) {
+        std::string msg;
+        auto ret = ws->read(msg);
+        if (!ret) break;
+        auto parsed = nlohmann::json::parse(msg, nullptr, false);
+        nlohmann::json data = parsed.is_discarded() ? nlohmann::json(msg) : parsed;
+        std::vector<WsCallback> cbs;
+        {
+            std::lock_guard<std::mutex> lock(rt_->wsMu);
+            for (auto& [_, list] : rt_->wsHandlers) cbs.insert(cbs.end(), list.begin(), list.end());
+        }
+        for (auto& cb : cbs) cb(data);
+    }
+    rt_->wsRunning = false;
+}
+
+void Client::syncWsTopics() {
+    if (!rt_) return;
+    nlohmann::json topics = nlohmann::json::array();
+    {
+        std::lock_guard<std::mutex> lock(rt_->wsMu);
+        for (const auto& [topic, _] : rt_->wsHandlers) {
+            if (topic != "*") topics.push_back(topic);
+        }
+    }
+    nlohmann::json msg = {{"type", "subscribe"}, {"topics", topics}};
+    if (!token_.empty()) msg["token"] = token_;
+    sendWs(msg);
+}
+
+void Client::sendWs(const nlohmann::json& msg) {
+    ensureWs();
+    std::shared_ptr<httplib::ws::WebSocketClient> ws;
+    {
+        std::lock_guard<std::mutex> lock(rt_->wsMu);
+        ws = rt_->ws;
+    }
+    if (!ws || !ws->send(msg.dump())) throw ClientError("websocket send failed");
+}
+
+void Client::wsAuth(const std::string& token) {
+    sendWs({{"type", "auth"}, {"token", token}});
+}
+
+void Client::wsCreateChannel(const nlohmann::json& body) {
+    auto msg = body;
+    msg["type"] = "channel.create";
+    sendWs(msg);
+}
+
+void Client::wsPublish(const std::string& name, const nlohmann::json& data) {
+    auto topic = name.rfind("ch:", 0) == 0 ? name : "ch:" + name;
+    sendWs({{"type", "channel.publish"}, {"topic", topic}, {"data", data}});
+}
+
+void Client::wsDeleteChannel(const std::string& name) {
+    auto topic = name.rfind("ch:", 0) == 0 ? name : "ch:" + name;
+    sendWs({{"type", "channel.delete"}, {"topic", topic}});
+}
+
+void Client::closeWs() {
+    if (!rt_) return;
+    rt_->wsStop = true;
+    std::shared_ptr<httplib::ws::WebSocketClient> ws;
+    {
+        std::lock_guard<std::mutex> lock(rt_->wsMu);
+        ws = rt_->ws;
+        rt_->wsHandlers.clear();
+    }
+    if (ws) ws->close();
+    if (rt_->wsThread.joinable()) rt_->wsThread.join();
+    {
+        std::lock_guard<std::mutex> lock(rt_->wsMu);
+        rt_->ws.reset();
+    }
+    rt_->wsRunning = false;
 }
 
 }  // namespace mantisbase::sdk

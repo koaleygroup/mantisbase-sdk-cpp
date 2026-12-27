@@ -145,6 +145,14 @@ public:
     void deleteChannel(const std::string& name);
     void closeRealtime();
 
+    using WsCallback = std::function<void(const nlohmann::json& data)>;
+    void subscribeWs(const std::string& topic, WsCallback cb);
+    void unsubscribeWs(const std::string& topic);
+    void wsAuth(const std::string& token);
+    void wsCreateChannel(const nlohmann::json& body);
+    void wsPublish(const std::string& name, const nlohmann::json& data);
+    void wsDeleteChannel(const std::string& name);
+
 private:
     std::string baseUrl_;
     std::string token_;
@@ -164,6 +172,11 @@ private:
     void sseLoop();
     void dispatchSse(const std::string& event, const nlohmann::json& data);
     void syncSseTopics();
+    void ensureWs();
+    void wsLoop();
+    void syncWsTopics();
+    void sendWs(const nlohmann::json& msg);
+    void closeWs();
 };
 
 }  // namespace mantisbase::sdk

@@ -333,6 +333,17 @@ int main() {
     svr.Delete("/api/v1/realtime/channels/room", [](const httplib::Request&, httplib::Response& res) {
         envelope(res, "{}");
     });
+    svr.WebSocket("/api/v1/realtime/ws", [](const httplib::Request&, httplib::ws::WebSocket& ws) {
+        std::string msg;
+        bool sent = false;
+        while (ws.read(msg)) {
+            if (!sent && msg.find("subscribe") != std::string::npos) {
+                ws.send("{\"type\":\"connected\",\"client_id\":\"rt_ws_1\"}");
+                ws.send("{\"type\":\"change\",\"action\":\"insert\",\"entity\":\"posts\",\"topic\":\"posts\"}");
+                sent = true;
+            }
+        }
+    });
 
     const int port = 18090;
     std::thread t([&] { svr.listen("127.0.0.1", port); });
@@ -503,6 +514,29 @@ int main() {
     CHECK(client.createChannel({{"name", "room"}})["name"] == "room");
     CHECK(client.publishChannel("room", {{"text", "hi"}})["ok"] == true);
     client.deleteChannel("room");
+    client.closeRealtime();
+
+    std::mutex wsMu;
+    std::vector<nlohmann::json> wsEvents;
+    client.subscribeWs("posts", [&](const nlohmann::json& data) {
+        std::lock_guard<std::mutex> lock(wsMu);
+        wsEvents.push_back(data);
+    });
+    bool wsConnected = false;
+    bool wsInsert = false;
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline && !(wsConnected && wsInsert)) {
+        {
+            std::lock_guard<std::mutex> lock(wsMu);
+            for (const auto& ev : wsEvents) {
+                if (ev.is_object() && ev.value("client_id", "") == "rt_ws_1") wsConnected = true;
+                if (ev.is_object() && ev.value("action", "") == "insert") wsInsert = true;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(wsConnected);
+    CHECK(wsInsert);
     client.closeRealtime();
 
     svr.stop();
