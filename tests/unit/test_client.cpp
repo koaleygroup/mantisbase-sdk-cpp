@@ -66,9 +66,24 @@ int main() {
         }
         envelope(res, "{\"items\":[],\"items_count\":0,\"limit\":10,\"has_more\":false,\"cursor\":null}");
     });
+    svr.Post("/api/v1/entities/posts", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"id\":\"p1\",\"title\":\"t\"}", 201);
+    });
+    svr.Get("/api/v1/entities/posts/p1", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"id\":\"p1\",\"title\":\"t\"}");
+    });
+    svr.Patch("/api/v1/entities/posts/p1", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"id\":\"p1\",\"title\":\"u\"}");
+    });
+    svr.Delete("/api/v1/entities/posts/p1", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{}");
+    });
     svr.Get("/api/v1/entities/posts/missing", [](const httplib::Request&, httplib::Response& res) {
         res.status = 404;
         res.set_content("{\"status\":404,\"data\":{},\"error\":\"missing\"}", "application/json");
+    });
+    svr.Post("/api/v1/schemas", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"name\":\"posts\"}", 201);
     });
     svr.Get("/api/v1/custom/health", [](const httplib::Request&, httplib::Response& res) {
         res.set_content("{\"status\":\"ok\",\"source\":\"script\"}", "application/json");
@@ -352,6 +367,9 @@ int main() {
     mantisbase::sdk::Client client("http://127.0.0.1:18090");
     auto health = client.health();
     CHECK(health["status"] == "OK");
+    auto soon = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() + 5;
+    CHECK(mantisbase::sdk::tokenExpiresSoon(jwtWithExp(soon)));
+    CHECK(!mantisbase::sdk::tokenExpiresSoon("not-a-jwt"));
     client.loginAdmin("a@b.c", "pw");
     CHECK(client.token() == "tok");
     auto page = client.list("posts", "limit=10");
@@ -365,6 +383,13 @@ int main() {
         threw = e.status() == 404;
     }
     CHECK(threw);
+    CHECK(client.get("posts", "p1")["id"] == "p1");
+    CHECK(client.create("posts", {{"title", "t"}})["id"] == "p1");
+    CHECK(client.update("posts", "p1", {{"title", "u"}})["title"] == "u");
+    client.remove("posts", "p1");
+    mantisbase::sdk::ListOptions postOpts;
+    postOpts.limit = 10;
+    CHECK(client.list("posts", postOpts)["items_count"] == 0);
 
     CHECK(client.authMethods("users")["password"] == true);
     CHECK(client.verify()["id"] == "1");
@@ -434,6 +459,7 @@ int main() {
     }
     CHECK(fileMissing);
 
+    CHECK(client.createSchema({{"name", "posts"}})["name"] == "posts");
     CHECK(client.listSchemas().is_array());
     CHECK(client.getSchema("posts")["name"] == "posts");
     CHECK(client.updateSchema("posts", {{"has_api", true}})["has_api"] == true);
@@ -514,6 +540,7 @@ int main() {
     CHECK(client.createChannel({{"name", "room"}})["name"] == "room");
     CHECK(client.publishChannel("room", {{"text", "hi"}})["ok"] == true);
     client.deleteChannel("room");
+    client.unsubscribe("posts");
     client.closeRealtime();
 
     std::mutex wsMu;
@@ -537,10 +564,126 @@ int main() {
     }
     CHECK(wsConnected);
     CHECK(wsInsert);
+    client.wsAuth("tok");
+    client.wsCreateChannel({{"name", "room"}});
+    client.wsPublish("room", {{"text", "hi"}});
+    client.wsDeleteChannel("room");
+    client.unsubscribeWs("posts");
     client.closeRealtime();
 
     svr.stop();
     t.join();
+
+    httplib::Server fail;
+    auto deny = [](const httplib::Request&, httplib::Response& res) {
+        res.status = 401;
+        res.set_content("{\"status\":401,\"data\":{},\"error\":\"unauthorized\"}", "application/json");
+    };
+    fail.Get(R"(/.*)", deny);
+    fail.Post(R"(/.*)", deny);
+    fail.Patch(R"(/.*)", deny);
+    fail.Delete(R"(/.*)", deny);
+    const int failPort = 18091;
+    std::thread ft([&] { fail.listen("127.0.0.1", failPort); });
+    fail.wait_until_ready();
+    mantisbase::sdk::Client denied("http://127.0.0.1:18091");
+    denied.setToken("tok");
+    auto expect401 = [&](auto fn) {
+        bool hit = false;
+        try {
+            fn();
+        } catch (const mantisbase::sdk::ClientError& e) {
+            hit = e.status() == 401;
+        }
+        CHECK(hit);
+        return hit ? 0 : 1;
+    };
+    CHECK(expect401([&] { denied.health(); }) == 0);
+    CHECK(expect401([&] { denied.loginAdmin("a", "b"); }) == 0);
+    CHECK(expect401([&] { denied.login("users", "a", "b"); }) == 0);
+    CHECK(expect401([&] { denied.list("posts", "limit=1"); }) == 0);
+    CHECK(expect401([&] { denied.get("posts", "1"); }) == 0);
+    CHECK(expect401([&] { denied.create("posts", {{"title", "t"}}); }) == 0);
+    CHECK(expect401([&] { denied.update("posts", "1", {{"title", "u"}}); }) == 0);
+    CHECK(expect401([&] { denied.remove("posts", "1"); }) == 0);
+    CHECK(expect401([&] { denied.getFullList("posts"); }) == 0);
+    CHECK(expect401([&] { denied.batchCreate("posts", nlohmann::json::array()); }) == 0);
+    CHECK(expect401([&] { denied.batchUpdate("posts", nlohmann::json::array()); }) == 0);
+    CHECK(expect401([&] { denied.batchDelete("posts", nlohmann::json::array()); }) == 0);
+    CHECK(expect401([&] { denied.createMultipart("docs", {{"title", "t"}}, {{"a", {"a.bin", "x", "text/plain"}}}); }) == 0);
+    CHECK(expect401([&] { denied.updateMultipart("docs", "1", {{"title", "t"}}, {{"a", {"a.bin", "x", "text/plain"}}}); }) == 0);
+    CHECK(expect401([&] { denied.getFile("docs", "a.bin"); }) == 0);
+    CHECK(expect401([&] { denied.patchFileRules("docs", "a.bin", {}); }) == 0);
+    CHECK(expect401([&] { denied.listCustomFiles(); }) == 0);
+    CHECK(expect401([&] { denied.uploadCustomFile("n.bin", "x"); }) == 0);
+    CHECK(expect401([&] { denied.getCustomFile("n.bin"); }) == 0);
+    CHECK(expect401([&] { denied.patchCustomFile("n.bin", {}); }) == 0);
+    CHECK(expect401([&] { denied.deleteCustomFile("n.bin"); }) == 0);
+    CHECK(expect401([&] { denied.createSchema({{"name", "posts"}}); }) == 0);
+    CHECK(expect401([&] { denied.listSchemas(); }) == 0);
+    CHECK(expect401([&] { denied.getSchema("posts"); }) == 0);
+    CHECK(expect401([&] { denied.updateSchema("posts", {}); }) == 0);
+    CHECK(expect401([&] { denied.deleteSchema("posts"); }) == 0);
+    CHECK(expect401([&] { denied.metrics(); }) == 0);
+    CHECK(expect401([&] { denied.listBackups(); }) == 0);
+    CHECK(expect401([&] { denied.createBackup(); }) == 0);
+    CHECK(expect401([&] { denied.getBackup("b1"); }) == 0);
+    CHECK(expect401([&] { denied.logs(); }) == 0);
+    CHECK(expect401([&] { denied.checkUpdate(); }) == 0);
+    CHECK(expect401([&] { denied.applyUpdate(); }) == 0);
+    CHECK(expect401([&] { denied.listApiKeys(); }) == 0);
+    CHECK(expect401([&] { denied.createApiKey({{"name", "k"}}); }) == 0);
+    CHECK(expect401([&] { denied.deleteApiKey("k1"); }) == 0);
+    CHECK(expect401([&] { denied.listOAuthProviders(); }) == 0);
+    CHECK(expect401([&] { denied.createOAuthProvider({{"name", "google"}}); }) == 0);
+    CHECK(expect401([&] { denied.patchOAuthProvider("p1", {{"name", "google"}}); }) == 0);
+    CHECK(expect401([&] { denied.deleteOAuthProvider("p1"); }) == 0);
+    CHECK(expect401([&] { denied.enableEntityOAuth({{"entity", "users"}}); }) == 0);
+    CHECK(expect401([&] { denied.disableEntityOAuth({{"entity", "users"}}); }) == 0);
+    CHECK(expect401([&] { denied.getSettings(); }) == 0);
+    CHECK(expect401([&] { denied.updateSettings({{"orgName", "x"}}); }) == 0);
+    CHECK(expect401([&] { denied.getSetting("orgName"); }) == 0);
+    CHECK(expect401([&] { denied.setSetting("orgName", "x"); }) == 0);
+    CHECK(expect401([&] { denied.smtpTest("you@example.com"); }) == 0);
+    CHECK(expect401([&] { denied.verify(); }) == 0);
+    CHECK(expect401([&] { denied.authMethods("users"); }) == 0);
+    CHECK(expect401([&] { denied.requestOtp("users", "a@b.c"); }) == 0);
+    CHECK(expect401([&] { denied.loginOtp("users", "a@b.c", "000000"); }) == 0);
+    CHECK(expect401([&] { denied.requestVerification("users", "a@b.c"); }) == 0);
+    CHECK(expect401([&] { denied.confirmVerification("users", "tok"); }) == 0);
+    CHECK(expect401([&] { denied.confirmVerificationGet("users", "tok"); }) == 0);
+    CHECK(expect401([&] { denied.requestPasswordReset("users", "a@b.c"); }) == 0);
+    CHECK(expect401([&] { denied.confirmPasswordReset("users", "tok", "pw"); }) == 0);
+    CHECK(expect401([&] { denied.oauthProviders("users"); }) == 0);
+    CHECK(expect401([&] { denied.oauthAccounts("users"); }) == 0);
+    CHECK(expect401([&] { denied.oauthLink("users", "google"); }) == 0);
+    CHECK(expect401([&] { denied.oauthUnlink("users", "google"); }) == 0);
+    CHECK(expect401([&] { denied.refresh("users"); }) == 0);
+    CHECK(expect401([&] { denied.logout("users"); }) == 0);
+    CHECK(expect401([&] { denied.listEntityApiKeys("users"); }) == 0);
+    CHECK(expect401([&] { denied.createEntityApiKey("users", {{"name", "k"}}); }) == 0);
+    CHECK(expect401([&] { denied.deleteEntityApiKey("users", "k1"); }) == 0);
+    CHECK(expect401([&] { denied.refreshAdmin(); }) == 0);
+    CHECK(expect401([&] { denied.logoutAdmin(); }) == 0);
+    CHECK(expect401([&] { denied.setupAdmin({{"email", "a@b.c"}}); }) == 0);
+    CHECK(expect401([&] { denied.listAdmins(); }) == 0);
+    CHECK(expect401([&] { denied.getAdmin("1"); }) == 0);
+    CHECK(expect401([&] { denied.createAdmin({{"email", "b@c.d"}}); }) == 0);
+    CHECK(expect401([&] { denied.updateAdmin("1", {{"email", "c@d.e"}}); }) == 0);
+    CHECK(expect401([&] { denied.deleteAdmin("1"); }) == 0);
+    CHECK(expect401([&] { denied.createChannel({{"name", "room"}}); }) == 0);
+    CHECK(expect401([&] { denied.publishChannel("room", {{"text", "hi"}}); }) == 0);
+    CHECK(expect401([&] { denied.deleteChannel("room"); }) == 0);
+    CHECK(expect401([&] { denied.send("GET", "/api/v1/custom/health", nullptr, true); }) == 0);
+    bool wsFail = false;
+    try {
+        denied.subscribeWs("posts", [](const nlohmann::json&) {});
+    } catch (const mantisbase::sdk::ClientError&) {
+        wsFail = true;
+    }
+    CHECK(wsFail);
+    fail.stop();
+    ft.join();
     std::cout << "unit tests passed\n";
     return 0;
 }
