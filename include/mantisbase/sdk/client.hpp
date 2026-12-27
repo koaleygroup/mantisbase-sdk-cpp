@@ -20,6 +20,8 @@ private:
     nlohmann::json response_;
 };
 
+bool tokenExpiresSoon(const std::string& token, int skewSec = 30);
+
 class Client {
 public:
     explicit Client(std::string baseUrl = "http://localhost:7070");
@@ -39,10 +41,44 @@ public:
     nlohmann::json remove(const std::string& entity, const std::string& id);
     nlohmann::json createSchema(const nlohmann::json& body);
 
+    nlohmann::json verify();
+    nlohmann::json authMethods(const std::string& entity);
+    nlohmann::json requestOtp(const std::string& entity, const std::string& email);
+    nlohmann::json loginOtp(const std::string& entity, const std::string& email, const std::string& otp);
+    nlohmann::json requestVerification(const std::string& entity, const std::string& email);
+    nlohmann::json confirmVerification(const std::string& entity, const std::string& token);
+    std::string confirmVerificationGet(const std::string& entity, const std::string& token);
+    nlohmann::json requestPasswordReset(const std::string& entity, const std::string& email);
+    nlohmann::json confirmPasswordReset(const std::string& entity, const std::string& token, const std::string& password);
+    std::string passwordResetUrl(const std::string& entity, const std::string& token) const;
+    std::string oauthAuthorizeUrl(const std::string& entity, const std::string& provider, const std::string& redirectUri = "") const;
+    nlohmann::json oauthProviders(const std::string& entity);
+    nlohmann::json oauthAccounts(const std::string& entity);
+    nlohmann::json oauthLink(const std::string& entity, const std::string& provider);
+    void oauthUnlink(const std::string& entity, const std::string& provider);
+    nlohmann::json refresh(const std::string& entity);
+    void logout(const std::string& entity);
+    nlohmann::json listEntityApiKeys(const std::string& entity);
+    nlohmann::json createEntityApiKey(const std::string& entity, const nlohmann::json& body);
+    void deleteEntityApiKey(const std::string& entity, const std::string& id);
+
+    nlohmann::json refreshAdmin();
+    void logoutAdmin();
+    nlohmann::json setupAdmin(const nlohmann::json& body);
+    nlohmann::json listAdmins();
+    nlohmann::json getAdmin(const std::string& id);
+    nlohmann::json createAdmin(const nlohmann::json& body);
+    nlohmann::json updateAdmin(const std::string& id, const nlohmann::json& body);
+    void deleteAdmin(const std::string& id);
+
 private:
     std::string baseUrl_;
     std::string token_;
+    std::string refreshPath_;
     std::string apiPath(const std::string& path) const;
+    void rememberAuth(const std::string& kind, const std::string& entity = "");
+    void maybeRefresh(const std::string& path);
+    void saveTokenFrom(const nlohmann::json& data);
 };
 
 }  // namespace mantisbase::sdk
