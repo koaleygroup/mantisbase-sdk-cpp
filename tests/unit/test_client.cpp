@@ -263,6 +263,31 @@ int main() {
     svr.Delete("/api/v1/sys/oauth/entity-config", [](const httplib::Request&, httplib::Response& res) {
         envelope(res, "{}");
     });
+    svr.Get("/api/v1/sys/settings/config", [](const httplib::Request& req, httplib::Response& res) {
+        auto auth = req.get_header_value("Authorization");
+        if (auth.empty()) {
+            res.status = 401;
+            res.set_content("{\"status\":401,\"data\":{},\"error\":\"unauthorized\"}", "application/json");
+            return;
+        }
+        if (auth == "Bearer user") {
+            res.status = 403;
+            res.set_content("{\"status\":403,\"data\":{},\"error\":\"forbidden\"}", "application/json");
+            return;
+        }
+        envelope(res, "{\"orgName\":\"Old\",\"smtp\":{\"password\":\"********\"}}");
+    });
+    svr.Patch("/api/v1/sys/settings/config", [](const httplib::Request& req, httplib::Response& res) {
+        if (req.body.find("locked") != std::string::npos) {
+            res.status = 503;
+            res.set_content("{\"status\":503,\"data\":{},\"error\":\"config mutations disabled\"}", "application/json");
+            return;
+        }
+        envelope(res, "{\"orgName\":\"Acme\"}");
+    });
+    svr.Post("/api/v1/sys/settings/smtp/test", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"ok\":true}");
+    });
 
     const int port = 18090;
     std::thread t([&] { svr.listen("127.0.0.1", port); });
@@ -373,6 +398,37 @@ int main() {
     client.deleteOAuthProvider("p1");
     CHECK(client.enableEntityOAuth({{"entity", "users"}})["ok"] == true);
     client.disableEntityOAuth({{"entity", "users"}});
+
+    client.setToken("");
+    bool settings401 = false;
+    try {
+        client.getSettings();
+    } catch (const mantisbase::sdk::ClientError& e) {
+        settings401 = e.status() == 401;
+    }
+    CHECK(settings401);
+    client.setToken("user");
+    bool settings403 = false;
+    try {
+        client.getSettings();
+    } catch (const mantisbase::sdk::ClientError& e) {
+        settings403 = e.status() == 403;
+    }
+    CHECK(settings403);
+    client.setToken("tok");
+    CHECK(client.getSettings()["orgName"] == "Old");
+    CHECK(client.getSettings()["smtp"]["password"] == "********");
+    CHECK(client.getSetting("orgName") == "Old");
+    CHECK(client.setSetting("orgName", "Acme")["orgName"] == "Acme");
+    CHECK(client.updateSettings({{"orgName", "Acme"}})["orgName"] == "Acme");
+    CHECK(client.smtpTest("you@example.com")["ok"] == true);
+    bool settings503 = false;
+    try {
+        client.updateSettings({{"locked", true}});
+    } catch (const mantisbase::sdk::ClientError& e) {
+        settings503 = e.status() == 503;
+    }
+    CHECK(settings503);
 
     svr.stop();
     t.join();

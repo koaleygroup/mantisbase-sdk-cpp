@@ -439,6 +439,25 @@ void Client::disableEntityOAuth(const nlohmann::json& body) {
     send("DELETE", "/sys/oauth/entity-config", body);
 }
 
+nlohmann::json Client::getSettings() { return send("GET", "/sys/settings/config"); }
+
+nlohmann::json Client::updateSettings(const nlohmann::json& patch) {
+    return send("PATCH", "/sys/settings/config", patch);
+}
+
+nlohmann::json Client::getSetting(const std::string& key) {
+    auto cfg = getSettings();
+    return cfg.contains(key) ? cfg[key] : nullptr;
+}
+
+nlohmann::json Client::setSetting(const std::string& key, const nlohmann::json& value) {
+    return updateSettings({{key, value}});
+}
+
+nlohmann::json Client::smtpTest(const std::string& email) {
+    return send("POST", "/sys/settings/smtp/test", {{"email", email}});
+}
+
 nlohmann::json Client::verify() { return send("GET", "/auth/verify"); }
 
 nlohmann::json Client::authMethods(const std::string& entity) {

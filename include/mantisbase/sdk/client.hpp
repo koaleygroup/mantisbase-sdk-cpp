@@ -96,6 +96,11 @@ public:
     void deleteOAuthProvider(const std::string& id);
     nlohmann::json enableEntityOAuth(const nlohmann::json& body);
     void disableEntityOAuth(const nlohmann::json& body);
+    nlohmann::json getSettings();
+    nlohmann::json updateSettings(const nlohmann::json& patch);
+    nlohmann::json getSetting(const std::string& key);
+    nlohmann::json setSetting(const std::string& key, const nlohmann::json& value);
+    nlohmann::json smtpTest(const std::string& email);
 
     nlohmann::json verify();
     nlohmann::json authMethods(const std::string& entity);
