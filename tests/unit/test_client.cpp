@@ -1,10 +1,16 @@
 #include <mantisbase/sdk/client.hpp>
 
 #include <httplib.h>
+#include <nlohmann/json.hpp>
+#include <memory>
+#include <string>
+#include <atomic>
 #include <chrono>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 #define CHECK(cond)                                                                          \
     do {                                                                                     \
@@ -288,6 +294,45 @@ int main() {
     svr.Post("/api/v1/sys/settings/smtp/test", [](const httplib::Request&, httplib::Response& res) {
         envelope(res, "{\"ok\":true}");
     });
+    std::mutex sseMu;
+    std::vector<nlohmann::json> posted;
+    auto sseStep = std::make_shared<std::atomic<int>>(0);
+    svr.Get("/api/v1/realtime", [sseStep](const httplib::Request&, httplib::Response& res) {
+        res.set_chunked_content_provider("text/event-stream", [sseStep](size_t, httplib::DataSink& sink) {
+            int step = sseStep->fetch_add(1);
+            if (step == 0) {
+                const char* connected = "event: connected\ndata: {\"client_id\":\"rt_sse_1\"}\n\n";
+                sink.write(connected, std::char_traits<char>::length(connected));
+                return true;
+            }
+            if (step == 1) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+                const char* change = "event: change\ndata: {\"action\":\"insert\",\"entity\":\"posts\",\"topic\":\"posts\"}\n\n";
+                sink.write(change, std::char_traits<char>::length(change));
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            sink.done();
+            return false;
+        });
+    });
+    svr.Post("/api/v1/realtime", [&](const httplib::Request& req, httplib::Response& res) {
+        auto body = nlohmann::json::parse(req.body, nullptr, false);
+        {
+            std::lock_guard<std::mutex> lock(sseMu);
+            posted.push_back(body);
+        }
+        envelope(res, body.dump());
+    });
+    svr.Post("/api/v1/realtime/channels", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"name\":\"room\"}");
+    });
+    svr.Post("/api/v1/realtime/channels/room", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"ok\":true}");
+    });
+    svr.Delete("/api/v1/realtime/channels/room", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{}");
+    });
 
     const int port = 18090;
     std::thread t([&] { svr.listen("127.0.0.1", port); });
@@ -429,6 +474,36 @@ int main() {
         settings503 = e.status() == 503;
     }
     CHECK(settings503);
+
+    std::mutex evMu;
+    std::vector<nlohmann::json> events;
+    client.subscribe("posts", [&](const std::string&, const nlohmann::json& data) {
+        std::lock_guard<std::mutex> lock(evMu);
+        events.push_back(data);
+    });
+    bool gotConnected = false;
+    bool gotInsert = false;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline && !(gotConnected && gotInsert)) {
+        {
+            std::lock_guard<std::mutex> lock(evMu);
+            for (const auto& ev : events) {
+                if (ev.is_object() && ev.value("client_id", "") == "rt_sse_1") gotConnected = true;
+                if (ev.is_object() && ev.value("action", "") == "insert") gotInsert = true;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(gotConnected);
+    CHECK(gotInsert);
+    {
+        std::lock_guard<std::mutex> lock(sseMu);
+        CHECK(!posted.empty());
+    }
+    CHECK(client.createChannel({{"name", "room"}})["name"] == "room");
+    CHECK(client.publishChannel("room", {{"text", "hi"}})["ok"] == true);
+    client.deleteChannel("room");
+    client.closeRealtime();
 
     svr.stop();
     t.join();

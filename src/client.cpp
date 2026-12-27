@@ -2,9 +2,12 @@
 
 #include <httplib.h>
 
+#include <atomic>
 #include <chrono>
 #include <cctype>
+#include <mutex>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 namespace mantisbase::sdk {
@@ -88,9 +91,21 @@ bool tokenExpiresSoon(const std::string& token, int skewSec) {
     return exp - now < static_cast<double>(skewSec);
 }
 
+struct Client::Realtime {
+    std::mutex mu;
+    std::thread thread;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> running{false};
+    std::string clientId;
+    std::map<std::string, std::vector<Client::SseCallback>> handlers;
+    std::shared_ptr<httplib::Client> cli;
+};
+
 Client::Client(std::string baseUrl) : baseUrl_(std::move(baseUrl)) {
     while (!baseUrl_.empty() && baseUrl_.back() == '/') baseUrl_.pop_back();
 }
+
+Client::~Client() { closeRealtime(); }
 
 void Client::setToken(std::string token) { token_ = std::move(token); }
 
@@ -588,5 +603,153 @@ nlohmann::json Client::updateAdmin(const std::string& id, const nlohmann::json& 
 }
 
 void Client::deleteAdmin(const std::string& id) { send("DELETE", "/sys/admins/" + id); }
+
+nlohmann::json Client::createChannel(const nlohmann::json& body) {
+    return send("POST", "/realtime/channels", body);
+}
+
+nlohmann::json Client::publishChannel(const std::string& name, const nlohmann::json& data) {
+    return send("POST", "/realtime/channels/" + name, {{"data", data}});
+}
+
+void Client::deleteChannel(const std::string& name) {
+    send("DELETE", "/realtime/channels/" + name);
+}
+
+void Client::subscribe(const std::string& topic, SseCallback cb) {
+    if (!rt_) rt_ = std::make_unique<Realtime>();
+    {
+        std::lock_guard<std::mutex> lock(rt_->mu);
+        rt_->handlers[topic].push_back(std::move(cb));
+    }
+    ensureSse();
+    syncSseTopics();
+}
+
+void Client::unsubscribe(const std::string& topic) {
+    if (!rt_) return;
+    {
+        std::lock_guard<std::mutex> lock(rt_->mu);
+        rt_->handlers.erase(topic);
+    }
+    syncSseTopics();
+}
+
+void Client::ensureSse() {
+    if (!rt_) rt_ = std::make_unique<Realtime>();
+    if (rt_->running) return;
+    rt_->stop = false;
+    rt_->running = true;
+    rt_->thread = std::thread([this] { sseLoop(); });
+}
+
+void Client::sseLoop() {
+    auto parsed = parseBase(baseUrl_);
+    auto cli = std::make_shared<httplib::Client>(parsed.schemeHost);
+    cli->set_connection_timeout(10, 0);
+    cli->set_read_timeout(300, 0);
+    {
+        std::lock_guard<std::mutex> lock(rt_->mu);
+        rt_->cli = cli;
+    }
+    httplib::Headers headers;
+    if (!token_.empty()) headers.emplace("Authorization", "Bearer " + token_);
+    auto path = parsed.pathPrefix + apiPath("/realtime");
+    if (!token_.empty()) path += "?token=" + urlEncode(token_);
+    std::string buf;
+    cli->Get(path, headers, [&](const char* data, size_t len) {
+        if (rt_->stop) return false;
+        buf.append(data, len);
+        std::string norm;
+        norm.reserve(buf.size());
+        for (size_t i = 0; i < buf.size(); ++i) {
+            if (buf[i] == '\r') continue;
+            norm.push_back(buf[i]);
+        }
+        buf.swap(norm);
+        while (true) {
+            auto idx = buf.find("\n\n");
+            if (idx == std::string::npos) break;
+            auto chunk = buf.substr(0, idx);
+            buf.erase(0, idx + 2);
+            std::string event = "message";
+            std::string raw;
+            std::istringstream in(chunk);
+            std::string line;
+            while (std::getline(in, line)) {
+                if (line.rfind("event:", 0) == 0) event = line.substr(6);
+                else if (line.rfind("data:", 0) == 0) {
+                    auto piece = line.substr(5);
+                    if (!piece.empty() && piece.front() == ' ') piece.erase(piece.begin());
+                    if (!raw.empty()) raw.push_back('\n');
+                    raw += piece;
+                }
+            }
+            while (!event.empty() && event.front() == ' ') event.erase(event.begin());
+            while (!event.empty() && event.back() == ' ') event.pop_back();
+            nlohmann::json dataJson = nullptr;
+            if (!raw.empty()) {
+                dataJson = nlohmann::json::parse(raw, nullptr, false);
+                if (dataJson.is_discarded()) dataJson = raw;
+            }
+            dispatchSse(event, dataJson);
+        }
+        return !rt_->stop.load();
+    });
+    rt_->running = false;
+}
+
+void Client::dispatchSse(const std::string& event, const nlohmann::json& data) {
+    if (event == "connected" && data.is_object()) {
+        {
+            std::lock_guard<std::mutex> lock(rt_->mu);
+            rt_->clientId = data.value("client_id", "");
+        }
+        syncSseTopics();
+    }
+    std::vector<SseCallback> cbs;
+    {
+        std::lock_guard<std::mutex> lock(rt_->mu);
+        for (auto& [_, list] : rt_->handlers) {
+            cbs.insert(cbs.end(), list.begin(), list.end());
+        }
+    }
+    for (auto& cb : cbs) cb(event, data);
+}
+
+void Client::syncSseTopics() {
+    if (!rt_) return;
+    std::string id;
+    nlohmann::json topics = nlohmann::json::array();
+    {
+        std::lock_guard<std::mutex> lock(rt_->mu);
+        id = rt_->clientId;
+        for (const auto& [topic, _] : rt_->handlers) {
+            if (topic != "*") topics.push_back(topic);
+        }
+    }
+    if (id.empty()) return;
+    nlohmann::json body = {{"client_id", id}, {"topics", topics}};
+    if (!token_.empty()) body["token"] = token_;
+    try {
+        send("POST", "/realtime", body);
+    } catch (...) {
+    }
+}
+
+void Client::closeRealtime() {
+    if (!rt_) return;
+    rt_->stop = true;
+    std::shared_ptr<httplib::Client> cli;
+    {
+        std::lock_guard<std::mutex> lock(rt_->mu);
+        cli = rt_->cli;
+        rt_->handlers.clear();
+        rt_->clientId.clear();
+    }
+    if (cli) cli->stop();
+    if (rt_->thread.joinable()) rt_->thread.join();
+    rt_->running = false;
+}
 
 }  // namespace mantisbase::sdk

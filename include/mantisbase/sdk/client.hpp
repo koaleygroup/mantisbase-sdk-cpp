@@ -1,7 +1,9 @@
 #pragma once
 
 #include <nlohmann/json.hpp>
+#include <functional>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -42,6 +44,9 @@ struct FilePart {
 class Client {
 public:
     explicit Client(std::string baseUrl = "http://localhost:7070");
+    ~Client();
+    Client(const Client&) = delete;
+    Client& operator=(const Client&) = delete;
 
     void setToken(std::string token);
     const std::string& token() const { return token_; }
@@ -132,6 +137,14 @@ public:
     nlohmann::json updateAdmin(const std::string& id, const nlohmann::json& body);
     void deleteAdmin(const std::string& id);
 
+    using SseCallback = std::function<void(const std::string& event, const nlohmann::json& data)>;
+    void subscribe(const std::string& topic, SseCallback cb);
+    void unsubscribe(const std::string& topic);
+    nlohmann::json createChannel(const nlohmann::json& body);
+    nlohmann::json publishChannel(const std::string& name, const nlohmann::json& data);
+    void deleteChannel(const std::string& name);
+    void closeRealtime();
+
 private:
     std::string baseUrl_;
     std::string token_;
@@ -145,6 +158,12 @@ private:
                                  const std::map<std::string, std::string>& fields,
                                  const std::map<std::string, FilePart>& files);
     std::string getBytes(const std::string& path);
+    struct Realtime;
+    std::unique_ptr<Realtime> rt_;
+    void ensureSse();
+    void sseLoop();
+    void dispatchSse(const std::string& event, const nlohmann::json& data);
+    void syncSseTopics();
 };
 
 }  // namespace mantisbase::sdk
