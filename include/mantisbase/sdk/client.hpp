@@ -1,8 +1,10 @@
 #pragma once
 
 #include <nlohmann/json.hpp>
+#include <map>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace mantisbase::sdk {
 
@@ -22,6 +24,21 @@ private:
 
 bool tokenExpiresSoon(const std::string& token, int skewSec = 30);
 
+struct ListOptions {
+    int limit = 0;
+    std::string after;
+    nlohmann::json filter = nullptr;
+    std::string sort;
+    std::string fields;
+    std::string expand;
+};
+
+struct FilePart {
+    std::string filename;
+    std::string content;
+    std::string contentType = "application/octet-stream";
+};
+
 class Client {
 public:
     explicit Client(std::string baseUrl = "http://localhost:7070");
@@ -35,10 +52,29 @@ public:
     nlohmann::json loginAdmin(const std::string& identity, const std::string& password);
     nlohmann::json login(const std::string& entity, const std::string& identity, const std::string& password);
     nlohmann::json list(const std::string& entity, const std::string& query = "");
+    nlohmann::json list(const std::string& entity, const ListOptions& opts);
+    nlohmann::json getFullList(const std::string& entity, ListOptions opts = {});
     nlohmann::json get(const std::string& entity, const std::string& id);
     nlohmann::json create(const std::string& entity, const nlohmann::json& body);
     nlohmann::json update(const std::string& entity, const std::string& id, const nlohmann::json& body);
     nlohmann::json remove(const std::string& entity, const std::string& id);
+    nlohmann::json batchCreate(const std::string& entity, const nlohmann::json& records);
+    nlohmann::json batchUpdate(const std::string& entity, const nlohmann::json& records);
+    nlohmann::json batchDelete(const std::string& entity, const nlohmann::json& ids);
+    nlohmann::json createMultipart(const std::string& entity, const std::map<std::string, std::string>& fields,
+                                  const std::map<std::string, FilePart>& files);
+    nlohmann::json updateMultipart(const std::string& entity, const std::string& id,
+                                  const std::map<std::string, std::string>& fields,
+                                  const std::map<std::string, FilePart>& files);
+    std::string fileUrl(const std::string& entity, const std::string& filename) const;
+    std::string getFile(const std::string& entity, const std::string& filename);
+    nlohmann::json patchFileRules(const std::string& entity, const std::string& filename, const nlohmann::json& body);
+    nlohmann::json listCustomFiles();
+    nlohmann::json uploadCustomFile(const std::string& filename, const std::string& content,
+                                    const std::string& contentType = "application/octet-stream");
+    std::string getCustomFile(const std::string& file);
+    nlohmann::json patchCustomFile(const std::string& file, const nlohmann::json& body);
+    void deleteCustomFile(const std::string& file);
     nlohmann::json createSchema(const nlohmann::json& body);
 
     nlohmann::json verify();
@@ -79,6 +115,11 @@ private:
     void rememberAuth(const std::string& kind, const std::string& entity = "");
     void maybeRefresh(const std::string& path);
     void saveTokenFrom(const nlohmann::json& data);
+    std::string listQuery(const ListOptions& opts) const;
+    nlohmann::json sendMultipart(const std::string& method, const std::string& path,
+                                 const std::map<std::string, std::string>& fields,
+                                 const std::map<std::string, FilePart>& files);
+    std::string getBytes(const std::string& path);
 };
 
 }  // namespace mantisbase::sdk

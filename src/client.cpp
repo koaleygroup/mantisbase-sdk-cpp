@@ -184,6 +184,43 @@ nlohmann::json Client::list(const std::string& entity, const std::string& query)
     return send("GET", path);
 }
 
+std::string Client::listQuery(const ListOptions& opts) const {
+    std::string q;
+    auto add = [&](const std::string& key, const std::string& value) {
+        if (value.empty()) return;
+        q += q.empty() ? "" : "&";
+        q += key + "=" + urlEncode(value);
+    };
+    if (opts.limit > 0) add("limit", std::to_string(opts.limit));
+    add("after", opts.after);
+    add("sort", opts.sort);
+    add("fields", opts.fields);
+    add("expand", opts.expand);
+    if (!opts.filter.is_null()) {
+        add("filter", opts.filter.is_string() ? opts.filter.get<std::string>() : opts.filter.dump());
+    }
+    return q;
+}
+
+nlohmann::json Client::list(const std::string& entity, const ListOptions& opts) {
+    return list(entity, listQuery(opts));
+}
+
+nlohmann::json Client::getFullList(const std::string& entity, ListOptions opts) {
+    nlohmann::json items = nlohmann::json::array();
+    while (true) {
+        auto page = list(entity, opts);
+        if (page.contains("items") && page["items"].is_array()) {
+            for (const auto& item : page["items"]) items.push_back(item);
+        }
+        if (!page.value("has_more", false)) break;
+        if (!page.contains("cursor") || page["cursor"].is_null()) break;
+        opts.after = page["cursor"].is_string() ? page["cursor"].get<std::string>() : page["cursor"].dump();
+        if (opts.after.empty()) break;
+    }
+    return items;
+}
+
 nlohmann::json Client::get(const std::string& entity, const std::string& id) {
     return send("GET", "/entities/" + entity + "/" + id);
 }
@@ -198,6 +235,133 @@ nlohmann::json Client::update(const std::string& entity, const std::string& id, 
 
 nlohmann::json Client::remove(const std::string& entity, const std::string& id) {
     return send("DELETE", "/entities/" + entity + "/" + id);
+}
+
+nlohmann::json Client::batchCreate(const std::string& entity, const nlohmann::json& records) {
+    return send("POST", "/batch/entities/" + entity, records);
+}
+
+nlohmann::json Client::batchUpdate(const std::string& entity, const nlohmann::json& records) {
+    return send("PATCH", "/batch/entities/" + entity, records);
+}
+
+nlohmann::json Client::batchDelete(const std::string& entity, const nlohmann::json& ids) {
+    return send("DELETE", "/batch/entities/" + entity, ids);
+}
+
+nlohmann::json Client::sendMultipart(const std::string& method, const std::string& path,
+                                     const std::map<std::string, std::string>& fields,
+                                     const std::map<std::string, FilePart>& files) {
+    maybeRefresh(path);
+    const std::string boundary = "----mbSdkBoundary7MA4YWxkTrZu0gW";
+    std::string payload;
+    for (const auto& [name, value] : fields) {
+        payload += "--" + boundary + "\r\n";
+        payload += "Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n";
+        payload += value + "\r\n";
+    }
+    for (const auto& [name, part] : files) {
+        payload += "--" + boundary + "\r\n";
+        payload += "Content-Disposition: form-data; name=\"" + name + "\"; filename=\"" +
+                   (part.filename.empty() ? name : part.filename) + "\"\r\n";
+        payload += "Content-Type: " + part.contentType + "\r\n\r\n";
+        payload += part.content + "\r\n";
+    }
+    payload += "--" + boundary + "--\r\n";
+
+    auto parsed = parseBase(baseUrl_);
+    httplib::Client cli(parsed.schemeHost);
+    cli.set_connection_timeout(10, 0);
+    cli.set_read_timeout(30, 0);
+    httplib::Headers headers;
+    if (!token_.empty()) headers.emplace("Authorization", "Bearer " + token_);
+    const auto full = parsed.pathPrefix + apiPath(path);
+    httplib::Result res;
+    auto ctype = "multipart/form-data; boundary=" + boundary;
+    if (method == "POST") res = cli.Post(full, headers, payload, ctype);
+    else if (method == "PATCH") res = cli.Patch(full, headers, payload, ctype);
+    else throw ClientError("unsupported multipart method " + method);
+    if (!res) throw ClientError("connection failed", 0, baseUrl_ + full);
+    nlohmann::json parsedBody = nullptr;
+    if (!res->body.empty()) {
+        parsedBody = nlohmann::json::parse(res->body, nullptr, false);
+        if (parsedBody.is_discarded()) parsedBody = res->body;
+    }
+    if (res->status < 200 || res->status >= 300) {
+        std::string msg = "status " + std::to_string(res->status);
+        if (parsedBody.is_object() && parsedBody.contains("error") && parsedBody["error"].is_string()) {
+            msg = parsedBody["error"].get<std::string>();
+        }
+        throw ClientError(msg, res->status, baseUrl_ + full, parsedBody);
+    }
+    if (parsedBody.is_object() && parsedBody.contains("data") && parsedBody.contains("status")) {
+        return parsedBody["data"];
+    }
+    return parsedBody;
+}
+
+nlohmann::json Client::createMultipart(const std::string& entity, const std::map<std::string, std::string>& fields,
+                                       const std::map<std::string, FilePart>& files) {
+    return sendMultipart("POST", "/entities/" + entity, fields, files);
+}
+
+nlohmann::json Client::updateMultipart(const std::string& entity, const std::string& id,
+                                       const std::map<std::string, std::string>& fields,
+                                       const std::map<std::string, FilePart>& files) {
+    return sendMultipart("PATCH", "/entities/" + entity + "/" + id, fields, files);
+}
+
+std::string Client::fileUrl(const std::string& entity, const std::string& filename) const {
+    return baseUrl_ + apiPath("/files/" + urlEncode(entity) + "/" + urlEncode(filename));
+}
+
+std::string Client::getBytes(const std::string& path) {
+    maybeRefresh(path);
+    auto parsed = parseBase(baseUrl_);
+    httplib::Client cli(parsed.schemeHost);
+    cli.set_connection_timeout(10, 0);
+    cli.set_read_timeout(30, 0);
+    httplib::Headers headers;
+    if (!token_.empty()) headers.emplace("Authorization", "Bearer " + token_);
+    const auto full = parsed.pathPrefix + apiPath(path);
+    auto res = cli.Get(full, headers);
+    if (!res) throw ClientError("connection failed", 0, baseUrl_ + full);
+    if (res->status < 200 || res->status >= 300) {
+        nlohmann::json parsedBody = nlohmann::json::parse(res->body, nullptr, false);
+        std::string msg = "status " + std::to_string(res->status);
+        if (parsedBody.is_object() && parsedBody.contains("error") && parsedBody["error"].is_string()) {
+            msg = parsedBody["error"].get<std::string>();
+        }
+        throw ClientError(msg, res->status, baseUrl_ + full, parsedBody);
+    }
+    return res->body;
+}
+
+std::string Client::getFile(const std::string& entity, const std::string& filename) {
+    return getBytes("/files/" + entity + "/" + filename);
+}
+
+nlohmann::json Client::patchFileRules(const std::string& entity, const std::string& filename, const nlohmann::json& body) {
+    return send("PATCH", "/files/" + entity + "/" + filename, body);
+}
+
+nlohmann::json Client::listCustomFiles() { return send("GET", "/files"); }
+
+nlohmann::json Client::uploadCustomFile(const std::string& filename, const std::string& content, const std::string& contentType) {
+    FilePart part{filename, content, contentType};
+    return sendMultipart("POST", "/files", {}, {{"file", part}});
+}
+
+std::string Client::getCustomFile(const std::string& file) {
+    return getBytes("/files/@scripts/" + file);
+}
+
+nlohmann::json Client::patchCustomFile(const std::string& file, const nlohmann::json& body) {
+    return send("PATCH", "/files/@scripts/" + file, body);
+}
+
+void Client::deleteCustomFile(const std::string& file) {
+    send("DELETE", "/files/@scripts/" + file);
 }
 
 nlohmann::json Client::createSchema(const nlohmann::json& body) {

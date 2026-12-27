@@ -149,6 +149,60 @@ int main() {
     svr.Delete("/api/v1/sys/admins/a2", [](const httplib::Request&, httplib::Response& res) {
         envelope(res, "{}");
     });
+    svr.Get("/api/v1/entities/docs", [](const httplib::Request& req, httplib::Response& res) {
+        if (req.has_param("after")) {
+            envelope(res, "{\"items\":[{\"id\":\"2\"}],\"items_count\":1,\"limit\":1,\"has_more\":false,\"cursor\":null}");
+            return;
+        }
+        envelope(res, "{\"items\":[{\"id\":\"1\"}],\"items_count\":1,\"limit\":1,\"has_more\":true,\"cursor\":\"c1\"}");
+    });
+    auto batch = [](const httplib::Request& req, httplib::Response& res) {
+        envelope(res, std::string("{\"ok\":true,\"method\":\"") + req.method + "\"}");
+    };
+    svr.Post("/api/v1/batch/entities/docs", batch);
+    svr.Patch("/api/v1/batch/entities/docs", batch);
+    svr.Delete("/api/v1/batch/entities/docs", batch);
+    svr.Post("/api/v1/entities/docs", [](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Content-Type").find("multipart/form-data") == std::string::npos) {
+            res.status = 415;
+            res.set_content("{\"status\":415,\"data\":{},\"error\":\"multipart\"}", "application/json");
+            return;
+        }
+        envelope(res, "{\"id\":\"d1\",\"attachment\":\"a.bin\"}", 201);
+    });
+    svr.Patch("/api/v1/entities/docs/d1", [](const httplib::Request& req, httplib::Response& res) {
+        if (req.get_header_value("Content-Type").find("multipart/form-data") == std::string::npos) {
+            res.status = 415;
+            res.set_content("{\"status\":415,\"data\":{},\"error\":\"multipart\"}", "application/json");
+            return;
+        }
+        envelope(res, "{\"id\":\"d1\",\"attachment\":\"b.bin\"}");
+    });
+    svr.Get("/api/v1/files/docs/a.bin", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(std::string("\x00\x01p", 3), "application/octet-stream");
+    });
+    svr.Get("/api/v1/files/docs/missing", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 404;
+        res.set_content("{\"status\":404,\"data\":{},\"error\":\"missing\"}", "application/json");
+    });
+    svr.Patch("/api/v1/files/docs/a.bin", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"ok\":true}");
+    });
+    svr.Get("/api/v1/files", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"files\":[]}");
+    });
+    svr.Post("/api/v1/files", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"name\":\"note.bin\"}", 201);
+    });
+    svr.Get("/api/v1/files/@scripts/note.bin", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content("note", "application/octet-stream");
+    });
+    svr.Patch("/api/v1/files/@scripts/note.bin", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{\"ok\":true}");
+    });
+    svr.Delete("/api/v1/files/@scripts/note.bin", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "{}");
+    });
 
     const int port = 18090;
     std::thread t([&] { svr.listen("127.0.0.1", port); });
@@ -209,6 +263,35 @@ int main() {
     client.deleteAdmin("a2");
     client.logoutAdmin();
     CHECK(client.token().empty());
+
+    client.setToken("tok");
+    mantisbase::sdk::ListOptions opts;
+    opts.limit = 1;
+    opts.filter = {{"status", "published"}};
+    auto items = client.getFullList("docs", opts);
+    CHECK(items.size() == 2);
+    CHECK(client.batchCreate("docs", nlohmann::json::array({{{"title", "a"}}}))["method"] == "POST");
+    CHECK(client.batchUpdate("docs", nlohmann::json::array({{{"id", "1"}, {"title", "u"}}}))["method"] == "PATCH");
+    CHECK(client.batchDelete("docs", nlohmann::json::array({"1"}))["method"] == "DELETE");
+    auto createdDoc = client.createMultipart("docs", {{"title", "Spec"}}, {{"attachment", {"note.txt", "hello-file", "text/plain"}}});
+    CHECK(createdDoc["attachment"] == "a.bin");
+    CHECK(client.updateMultipart("docs", "d1", {{"title", "Spec2"}}, {{"attachment", {"note.txt", "x", "text/plain"}}})["attachment"] == "b.bin");
+    CHECK(client.fileUrl("docs", "a.bin").find("/api/v1/files/docs/a.bin") != std::string::npos);
+    auto fileBody = client.getFile("docs", "a.bin");
+    CHECK(fileBody.size() == 3 && fileBody[0] == '\0');
+    CHECK(client.patchFileRules("docs", "a.bin", {{"get", {{"mode", "auth"}}}})["ok"] == true);
+    CHECK(client.listCustomFiles()["files"].is_array());
+    CHECK(client.uploadCustomFile("note.bin", "note")["name"] == "note.bin");
+    CHECK(client.getCustomFile("note.bin") == "note");
+    CHECK(client.patchCustomFile("note.bin", {{"get", {{"mode", "public"}}}})["ok"] == true);
+    client.deleteCustomFile("note.bin");
+    bool fileMissing = false;
+    try {
+        client.getFile("docs", "missing");
+    } catch (const mantisbase::sdk::ClientError& e) {
+        fileMissing = e.status() == 404;
+    }
+    CHECK(fileMissing);
 
     svr.stop();
     t.join();
