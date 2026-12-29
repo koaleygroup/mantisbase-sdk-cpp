@@ -403,6 +403,11 @@ void Client::deleteSchema(const std::string& nameOrId) {
     send("DELETE", "/schemas/" + nameOrId);
 }
 
+nlohmann::json Client::checkRule(const std::string& expr, bool record, const nlohmann::json& fields,
+                                 const nlohmann::json& userFields) {
+    return send("POST", "/rules/check", {{"expr", expr}, {"record", record}, {"fields", fields}, {"userFields", userFields}});
+}
+
 std::string Client::metrics() {
     auto body = send("GET", "/metrics", nullptr, true);
     return body.is_string() ? body.get<std::string>() : body.dump();
@@ -563,8 +568,10 @@ void Client::logout(const std::string& entity) {
     refreshPath_.clear();
 }
 
-nlohmann::json Client::listEntityApiKeys(const std::string& entity) {
-    return send("GET", "/auth/" + entity + "/api-keys");
+nlohmann::json Client::listEntityApiKeys(const std::string& entity, const std::string& userId) {
+    auto path = "/auth/" + entity + "/api-keys";
+    if (!userId.empty()) path += "?user_id=" + urlEncode(userId);
+    return send("GET", path);
 }
 
 nlohmann::json Client::createEntityApiKey(const std::string& entity, const nlohmann::json& body) {
@@ -609,6 +616,8 @@ nlohmann::json Client::updateAdmin(const std::string& id, const nlohmann::json& 
 }
 
 void Client::deleteAdmin(const std::string& id) { send("DELETE", "/sys/admins/" + id); }
+
+nlohmann::json Client::listChannels() { return send("GET", "/realtime/channels"); }
 
 nlohmann::json Client::createChannel(const nlohmann::json& body) {
     return send("POST", "/realtime/channels", body);

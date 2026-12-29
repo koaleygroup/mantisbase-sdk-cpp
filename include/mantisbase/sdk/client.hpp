@@ -127,6 +127,11 @@ public:
     nlohmann::json updateSchema(const std::string& nameOrId, const nlohmann::json& body);
     /// Delete an entity schema.
     void deleteSchema(const std::string& nameOrId);
+    /// Check a custom access rule expression. Admin token required. Invalid expressions return valid=false with
+    /// diagnostics instead of throwing. Set record to allow @record. fields and userFields are arrays of {name, type}.
+    nlohmann::json checkRule(const std::string& expr, bool record = false,
+                             const nlohmann::json& fields = nlohmann::json::array(),
+                             const nlohmann::json& userFields = nlohmann::json::array());
     /// GET /metrics as raw Prometheus text.
     std::string metrics();
     /// List backup jobs.
@@ -204,9 +209,9 @@ public:
     nlohmann::json refresh(const std::string& entity);
     /// Logout the entity session and clear the token.
     void logout(const std::string& entity);
-    /// List API keys for the current entity user.
-    nlohmann::json listEntityApiKeys(const std::string& entity);
-    /// Create an API key for the current entity user.
+    /// List API keys for the current entity user. Admins see every key for the entity, or one user's with userId.
+    nlohmann::json listEntityApiKeys(const std::string& entity, const std::string& userId = "");
+    /// Create an API key for the current entity user. Admins must pass user_id in body.
     nlohmann::json createEntityApiKey(const std::string& entity, const nlohmann::json& body);
     /// Delete an entity-user API key.
     void deleteEntityApiKey(const std::string& entity, const std::string& id);
@@ -233,6 +238,8 @@ public:
     void subscribe(const std::string& topic, SseCallback cb);
     /// Remove SSE callbacks for a topic.
     void unsubscribe(const std::string& topic);
+    /// List every in-memory channel with its owner, modes, and subscriber count. Admin token required.
+    nlohmann::json listChannels();
     /// Create a custom realtime channel.
     nlohmann::json createChannel(const nlohmann::json& body);
     /// Publish a message to a custom channel.

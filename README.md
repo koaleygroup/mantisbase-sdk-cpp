@@ -40,6 +40,11 @@ mb.createChannel({{"name", "room"}, {"subscribe", "public"}});
 mb.subscribe("ch:room", [](const std::string&, const nlohmann::json& data) {});
 mb.publishChannel("room", {{"text", "hello"}});
 
+// Admin only
+auto channels = mb.listChannels();
+auto check = mb.checkRule("@auth.id == @req.body.owner");
+auto keys = mb.listEntityApiKeys("users", "USER_ID");
+
 auto script = mb.send("GET", "/api/v1/custom/health", nullptr, true);
 ```
 

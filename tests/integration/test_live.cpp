@@ -229,6 +229,57 @@ int main() {
         std::cout << "skip channels: not available\n";
     }
 
+    auto routeMissing = [](const mantisbase::sdk::ClientError& e) { return e.status() == 404 || e.status() == 405; };
+
+    try {
+        client.createChannel({{"name", "listed"}, {"publish", "owner"}, {"subscribe", "public"}});
+        auto channels = client.listChannels();
+        bool listed = false;
+        for (const auto& ch : channels) {
+            if (ch.value("name", "") != "listed") continue;
+            listed = true;
+            CHECK(ch["topic"] == "ch:listed");
+            CHECK(ch["publish"] == "owner");
+            CHECK(ch["subscribers"] == 0);
+        }
+        CHECK(listed);
+        client.deleteChannel("listed");
+    } catch (const mantisbase::sdk::ClientError& e) {
+        if (!routeMissing(e)) throw;
+        std::cout << "skip channel list: not available\n";
+    }
+
+    try {
+        auto good = client.checkRule("@auth.id == @req.body.owner", false,
+                                     nlohmann::json::array({{{"name", "owner"}, {"type", "string"}}}));
+        CHECK(good["valid"] == true);
+        CHECK(!good["catalog"].empty());
+        auto bad = client.checkRule("@auth.id ==");
+        CHECK(bad["valid"] == false);
+        CHECK(bad["diagnostics"][0]["severity"] == "error");
+    } catch (const mantisbase::sdk::ClientError& e) {
+        if (!routeMissing(e)) throw;
+        std::cout << "skip rule check: not available\n";
+    }
+
+    auto firstUser = client.create("users", {{"email", "keys-1@example.com"}, {"password", "user-pass-1"}, {"name", "K1"}});
+    auto secondUser = client.create("users", {{"email", "keys-2@example.com"}, {"password", "user-pass-1"}, {"name", "K2"}});
+    bool adminKeys = false;
+    try {
+        adminKeys = client.createEntityApiKey("users", {{"user_id", firstUser["id"]}, {"label", "sdk"}}).value("user_id", "") ==
+                    firstUser["id"].get<std::string>();
+    } catch (const mantisbase::sdk::ClientError&) {
+    }
+    if (adminKeys) {
+        client.createEntityApiKey("users", {{"user_id", secondUser["id"]}, {"label", "sdk"}});
+        auto userKeys = client.listEntityApiKeys("users", firstUser["id"].get<std::string>());
+        CHECK(userKeys.size() == 1);
+        CHECK(userKeys[0]["user_id"] == firstUser["id"]);
+        CHECK(client.listEntityApiKeys("users").size() == 2);
+    } else {
+        std::cout << "skip user api keys: not available\n";
+    }
+
     auto admin = client.createAdmin({{"email", "second-admin@example.com"}, {"password", "sdk-test-password-2"}});
     auto adminId = admin["id"].get<std::string>();
     client.updateAdmin(adminId, {{"email", "second-admin-updated@example.com"}});

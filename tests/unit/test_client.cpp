@@ -127,8 +127,18 @@ int main() {
     svr.Delete("/api/v1/auth/users/oauth/link/google", [](const httplib::Request&, httplib::Response& res) {
         envelope(res, "{}");
     });
-    svr.Get("/api/v1/auth/users/api-keys", [](const httplib::Request&, httplib::Response& res) {
+    svr.Get("/api/v1/auth/users/api-keys", [](const httplib::Request& req, httplib::Response& res) {
+        if (req.has_param("user_id")) {
+            envelope(res, nlohmann::json::array({{{"user_id", req.get_param_value("user_id")}}}).dump());
+            return;
+        }
         envelope(res, "[]");
+    });
+    svr.Post("/api/v1/rules/check", [](const httplib::Request& req, httplib::Response& res) {
+        envelope(res, nlohmann::json{{"valid", true}, {"request", nlohmann::json::parse(req.body)}}.dump());
+    });
+    svr.Get("/api/v1/realtime/channels", [](const httplib::Request&, httplib::Response& res) {
+        envelope(res, "[{\"name\":\"room\",\"subscribers\":2}]");
     });
     svr.Post("/api/v1/auth/users/api-keys", [](const httplib::Request&, httplib::Response& res) {
         envelope(res, "{\"id\":\"k1\"}", 201);
@@ -407,7 +417,8 @@ int main() {
     CHECK(client.oauthAccounts("users").is_array());
     CHECK(client.oauthLink("users", "google")["url"] == "https://example");
     client.oauthUnlink("users", "google");
-    CHECK(client.listEntityApiKeys("users").is_array());
+    CHECK(client.listEntityApiKeys("users").empty());
+    CHECK(client.listEntityApiKeys("users", "u 1&x")[0]["user_id"] == "u 1&x");
     CHECK(client.createEntityApiKey("users", {{"name", "ci"}})["id"] == "k1");
     client.deleteEntityApiKey("users", "k1");
 
@@ -464,6 +475,16 @@ int main() {
     CHECK(client.getSchema("posts")["name"] == "posts");
     CHECK(client.updateSchema("posts", {{"has_api", true}})["has_api"] == true);
     client.deleteSchema("posts");
+    auto plainRule = client.checkRule("@auth.id != null");
+    CHECK(plainRule["valid"] == true);
+    CHECK(plainRule["request"]["expr"] == "@auth.id != null");
+    CHECK(plainRule["request"]["record"] == false);
+    CHECK(plainRule["request"]["fields"].is_array() && plainRule["request"]["fields"].empty());
+    auto ruleFields = nlohmann::json::array({{{"name", "owner"}, {"type", "string"}}});
+    auto recordRule = client.checkRule("@record.owner == @auth.id", true, ruleFields, ruleFields);
+    CHECK(recordRule["request"]["record"] == true);
+    CHECK(recordRule["request"]["fields"][0]["name"] == "owner");
+    CHECK(recordRule["request"]["userFields"][0]["type"] == "string");
     CHECK(client.metrics() == "ok 1");
     CHECK(client.listBackups().is_array());
     CHECK(client.createBackup()["id"] == "b1");
@@ -537,6 +558,7 @@ int main() {
         std::lock_guard<std::mutex> lock(sseMu);
         CHECK(!posted.empty());
     }
+    CHECK(client.listChannels()[0]["subscribers"] == 2);
     CHECK(client.createChannel({{"name", "room"}})["name"] == "room");
     CHECK(client.publishChannel("room", {{"text", "hi"}})["ok"] == true);
     client.deleteChannel("room");
@@ -624,6 +646,8 @@ int main() {
     CHECK(expect401([&] { denied.getSchema("posts"); }) == 0);
     CHECK(expect401([&] { denied.updateSchema("posts", {}); }) == 0);
     CHECK(expect401([&] { denied.deleteSchema("posts"); }) == 0);
+    CHECK(expect401([&] { denied.checkRule("@auth.id != null"); }) == 0);
+    CHECK(expect401([&] { denied.listChannels(); }) == 0);
     CHECK(expect401([&] { denied.metrics(); }) == 0);
     CHECK(expect401([&] { denied.listBackups(); }) == 0);
     CHECK(expect401([&] { denied.createBackup(); }) == 0);
