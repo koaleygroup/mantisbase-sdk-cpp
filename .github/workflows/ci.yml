@@ -36,7 +36,7 @@ jobs:
       - name: Build and run live tests
         env:
           MB_INTEGRATION: "1"
-          MB_TEST_VERSION: v0.4.10
+          MB_TEST_VERSION: v0.5.0-alpha.2
         run: |
           cmake -B build -DMB_SDK_BUILD_TESTS=ON
           cmake --build build --config Release

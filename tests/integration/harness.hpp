@@ -126,7 +126,7 @@ struct Harness {
             binary = binDir / "mantisbase";
             fs::copy_file(override, binary, fs::copy_options::overwrite_existing);
         } else {
-            std::string tag = std::getenv("MB_TEST_VERSION") ? std::getenv("MB_TEST_VERSION") : "v0.4.10";
+            std::string tag = std::getenv("MB_TEST_VERSION") ? std::getenv("MB_TEST_VERSION") : "v0.5.0-alpha.2";
             auto asset = platformAsset(tag);
             auto zipPath = runDir / asset;
             auto url = "https://github.com/allankoechke/mantisbase/releases/download/" + tag + "/" + asset;
