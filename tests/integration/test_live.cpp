@@ -168,9 +168,11 @@ int main() {
     bool sseOk = false;
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline && !sseOk) {
-        std::lock_guard<std::mutex> lock(sseMu);
-        for (const auto& ev : sseEvents) {
-            if (ev.is_object() && (ev.value("action", "") == "insert" || ev.value("action", "") == "update")) sseOk = true;
+        {
+            std::lock_guard<std::mutex> lock(sseMu);
+            for (const auto& ev : sseEvents) {
+                if (ev.is_object() && (ev.value("action", "") == "insert" || ev.value("action", "") == "update")) sseOk = true;
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -188,9 +190,11 @@ int main() {
     bool wsOk = false;
     deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (std::chrono::steady_clock::now() < deadline && !wsOk) {
-        std::lock_guard<std::mutex> lock(wsMu);
-        for (const auto& ev : wsEvents) {
-            if (ev.is_object() && (ev.value("action", "") == "insert" || ev.value("type", "") == "change")) wsOk = true;
+        {
+            std::lock_guard<std::mutex> lock(wsMu);
+            for (const auto& ev : wsEvents) {
+                if (ev.is_object() && (ev.value("action", "") == "insert" || ev.value("type", "") == "change")) wsOk = true;
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -210,9 +214,11 @@ int main() {
         bool chOk = false;
         deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (std::chrono::steady_clock::now() < deadline && !chOk) {
-            std::lock_guard<std::mutex> lock(chMu);
-            for (const auto& ev : msgs) {
-                if (ev.dump().find("hello-channel") != std::string::npos) chOk = true;
+            {
+                std::lock_guard<std::mutex> lock(chMu);
+                for (const auto& ev : msgs) {
+                    if (ev.dump().find("hello-channel") != std::string::npos) chOk = true;
+                }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
